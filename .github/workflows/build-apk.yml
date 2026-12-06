@@ -5,6 +5,9 @@ on:
     paths: [ 'android/**', '.github/workflows/build-apk.yml' ]
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -14,15 +17,26 @@ jobs:
         with:
           distribution: 'temurin'
           java-version: '17'
+      - name: Cachear firma APK
+        uses: actions/cache@v4
+        with:
+          path: ~/.android/debug.keystore
+          key: debug-keystore-${{ github.repository_owner }}
       - name: Configurar Gradle
         uses: gradle/actions/setup-gradle@v6
         with:
           gradle-version: '8.9'
       - name: Compilar APK
         working-directory: android
-        run: gradle assembleDebug
-      - name: Subir APK descargable
-        uses: actions/upload-artifact@v4
-        with:
-          name: AuraTV-OS-APK
-          path: android/app/build/outputs/apk/debug/app-debug.apk
+        run: |
+          VER_CODE=$((10 + GITHUB_RUN_NUMBER))
+          gradle assembleDebug -PAPP_VERSION_CODE=$VER_CODE -PGITHUB_REPO="${{ github.repository }}"
+      - name: Publicar APK directa y version.json en Releases
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          VER_CODE=$((10 + GITHUB_RUN_NUMBER))
+          cp android/app/build/outputs/apk/debug/app-debug.apk AuraTV-OS.apk
+          APK_URL="https://github.com/${{ github.repository }}/releases/download/latest/AuraTV-OS.apk"
+          echo "{\"versionCode\":$VER_CODE,\"versionName\":\"1.$VER_CODE\",\"apkUrl\":\"$APK_URL\",\"notes\":\"Nueva version de AuraTV OS disponible\"}" > version.json
+          gh release upload latest AuraTV-OS.apk version.json --clobber || gh release create latest AuraTV-OS.apk version.json --title "AuraTV OS" --notes "Actualizaciones automaticas de la APK"
