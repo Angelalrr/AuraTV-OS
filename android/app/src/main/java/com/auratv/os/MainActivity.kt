@@ -2,9 +2,12 @@ package com.auratv.os
 
 import android.annotation.SuppressLint
 import android.content.Intent
+import android.content.pm.ResolveInfo
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.graphics.Color
 import android.graphics.drawable.Drawable
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -14,9 +17,12 @@ import android.util.Base64
 import android.view.KeyEvent
 import android.webkit.*
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.FileProvider
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
 
@@ -30,6 +36,7 @@ class MainActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
 
         webView = WebView(this)
+        webView.setBackgroundColor(Color.parseColor("#090d16"))
         setContentView(webView)
 
         webView.settings.apply {
@@ -101,9 +108,9 @@ class MainActivity : AppCompatActivity() {
         val cur = getSavedUrl()
         val html = """
             <html><body style="background:#090d16;color:#fff;font-family:sans-serif;display:flex;flex-direction:column;align-items:center;justify-content:center;height:100vh;text-align:center;margin:0;padding:30px;">
-            <h1 style="font-size:36px;margin-bottom:10px;">AuraTV OS</h1>
-            <p style="color:#94a3b8;font-size:18px;max-width:600px;">$msg</p>
-            <input id="u" value="$cur" placeholder="https://tu-app.run.app" style="width:80%;max-width:540px;padding:16px;font-size:18px;border-radius:12px;border:2px solid #38bdf8;background:#1e293b;color:#fff;margin:20px 0;"/>
+            <h1 style="font-size:36px;margin-bottom:10px;color:#fff;">AuraTV OS</h1>
+            <p style="color:#cbd5e1;font-size:18px;max-width:600px;">$msg</p>
+            <input id="u" value="$cur" placeholder="https://auratv-os.ai.studio" style="width:80%;max-width:540px;padding:16px;font-size:18px;border-radius:12px;border:2px solid #38bdf8;background:#1e293b;color:#fff;margin:20px 0;"/>
             <div>
               <button onclick="AndroidTV.setCustomRepoUrl(document.getElementById('u').value)" style="padding:16px 32px;font-size:20px;font-weight:bold;background:#0284c7;color:#fff;border:none;border-radius:12px;margin:8px;">Conectar TV</button>
               <button onclick="AndroidTV.actualizarDiseño()" style="padding:16px 26px;font-size:18px;background:#334155;color:#fff;border:none;border-radius:12px;margin:8px;">Reintentar</button>
@@ -130,9 +137,105 @@ class MainActivity : AppCompatActivity() {
         return enabled.contains("$packageName/")
     }
 
+    private fun openInstallPermSettings() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val i = Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName"))
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            startActivity(i)
+        }
+    }
+
     inner class TVBridge {
         @JavascriptInterface
         fun actualizarDiseño() { runOnUiThread { retryCount = 0; loadFreshRemote() } }
+
+        @JavascriptInterface
+        fun getAppVersionCode(): Int = BuildConfig.VERSION_CODE
+
+        @JavascriptInterface
+        fun getGithubRepo(): String = BuildConfig.GITHUB_REPO
+
+        @JavascriptInterface
+        fun canInstallPackages(): Boolean {
+            return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) packageManager.canRequestPackageInstalls() else true
+        }
+
+        @JavascriptInterface
+        fun openInstallPermissionSettings() { openInstallPermSettings() }
+
+        @JavascriptInterface
+        fun downloadAndInstallApk(apkUrl: String) {
+            Thread {
+                try {
+                    runOnUiThread {
+                        webView.evaluateJavascript("window.onApkDownloadProgress && window.onApkDownloadProgress(5, 'Conectando...');", null)
+                    }
+                    var currentUrl = apkUrl
+                    var conn: HttpURLConnection
+                    var redirects = 0
+                    while (true) {
+                        conn = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
+                            instanceFollowRedirects = false
+                            connectTimeout = 15000
+                            readTimeout = 30000
+                            setRequestProperty("User-Agent", "AuraTV-Updater")
+                        }
+                        val code = conn.responseCode
+                        if (code in listOf(301, 302, 303, 307, 308) && redirects < 5) {
+                            val loc = conn.getHeaderField("Location") ?: break
+                            conn.disconnect()
+                            currentUrl = URL(URL(currentUrl), loc).toString()
+                            redirects++
+                        } else break
+                    }
+
+                    val total = conn.contentLength
+                    val apkFile = File(cacheDir, "update.apk")
+                    conn.inputStream.use { input ->
+                        FileOutputStream(apkFile).use { output ->
+                            val buf = ByteArray(8192)
+                            var downloaded = 0L
+                            var lastPct = -1
+                            while (true) {
+                                val read = input.read(buf)
+                                if (read == -1) break
+                                output.write(buf, 0, read)
+                                downloaded += read
+                                if (total > 0) {
+                                    val pct = ((downloaded * 100) / total).toInt()
+                                    if (pct != lastPct && (pct % 5 == 0 || pct == 100)) {
+                                        lastPct = pct
+                                        runOnUiThread {
+                                            webView.evaluateJavascript("window.onApkDownloadProgress && window.onApkDownloadProgress($pct, 'Descargando APK...');", null)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    runOnUiThread {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !packageManager.canRequestPackageInstalls()) {
+                            webView.evaluateJavascript("window.onApkDownloadProgress && window.onApkDownloadProgress(100, 'NEED_PERMISSION');", null)
+                            openInstallPermSettings()
+                        } else {
+                            webView.evaluateJavascript("window.onApkDownloadProgress && window.onApkDownloadProgress(100, 'INSTALLING');", null)
+                            val uri = FileProvider.getUriForFile(this@MainActivity, "${packageName}.fileprovider", apkFile)
+                            val installIntent = Intent(Intent.ACTION_VIEW).apply {
+                                setDataAndType(uri, "application/vnd.android.package-archive")
+                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                            }
+                            startActivity(installIntent)
+                        }
+                    }
+                } catch (e: Exception) {
+                    val err = (e.message ?: "Error").replace("'", "")
+                    runOnUiThread {
+                        webView.evaluateJavascript("window.onApkDownloadProgress && window.onApkDownloadProgress(-1, 'ERROR: $err');", null)
+                    }
+                }
+            }.start()
+        }
 
         @JavascriptInterface
         fun setCustomRepoUrl(url: String) {
@@ -148,28 +251,46 @@ class MainActivity : AppCompatActivity() {
         @JavascriptInterface
         fun getInstalledApps(): String {
             val pm = packageManager
-            var apps = pm.queryIntentActivities(Intent(Intent.ACTION_MAIN, null).apply { addCategory(Intent.CATEGORY_LEANBACK_LAUNCHER) }, 0)
-            if (apps.isEmpty()) {
-                apps = pm.queryIntentActivities(Intent(Intent.ACTION_MAIN, null).apply { addCategory(Intent.CATEGORY_LAUNCHER) }, 0)
-            }
-            val arr = JSONArray()
+            val leanback = pm.queryIntentActivities(
+                Intent(Intent.ACTION_MAIN, null).apply { addCategory(Intent.CATEGORY_LEANBACK_LAUNCHER) }, 0
+            )
+            val normal = pm.queryIntentActivities(
+                Intent(Intent.ACTION_MAIN, null).apply { addCategory(Intent.CATEGORY_LAUNCHER) }, 0
+            )
+            val combined = ArrayList<ResolveInfo>(leanback.size + normal.size)
+            combined.addAll(leanback)
+            combined.addAll(normal)
+
+            val list = ArrayList<JSONObject>()
             val seen = HashSet<String>()
-            for (info in apps) {
+            for (info in combined) {
                 val pkg = info.activityInfo.packageName
                 if (pkg == packageName || !seen.add(pkg)) continue
-                arr.put(JSONObject().apply {
-                    put("name", info.loadLabel(pm).toString())
+                list.add(JSONObject().apply {
+                    put("name", info.loadLabel(pm).toString().trim())
                     put("pkg", pkg)
                     put("icon", drawableToBase64(info.loadIcon(pm)))
                 })
             }
+            list.sortBy { it.optString("name").lowercase() }
+
+            val arr = JSONArray()
+            for (item in list) arr.put(item)
             return arr.toString()
         }
 
         @JavascriptInterface
         fun launchApp(pkg: String) {
-            val launch = packageManager.getLeanbackLaunchIntentForPackage(pkg) ?: packageManager.getLaunchIntentForPackage(pkg)
-            launch?.apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK); startActivity(this) }
+            runOnUiThread {
+                try {
+                    val launch = packageManager.getLeanbackLaunchIntentForPackage(pkg)
+                        ?: packageManager.getLaunchIntentForPackage(pkg)
+                    if (launch != null) {
+                        launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        startActivity(launch)
+                    }
+                } catch (_: Exception) {}
+            }
         }
 
         @JavascriptInterface
@@ -234,6 +355,7 @@ class MainActivity : AppCompatActivity() {
             Thread {
                 try {
                     val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+                        instanceFollowRedirects = true
                         connectTimeout = 10000; readTimeout = 15000
                         setRequestProperty("User-Agent", "Mozilla/5.0")
                     }

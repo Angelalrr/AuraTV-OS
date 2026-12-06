@@ -9,10 +9,13 @@ android {
         applicationId = "com.auratv.os"
         minSdk = 24
         targetSdk = 34
-        versionCode = 1
-        versionName = "1.0"
+        val verCode = (project.findProperty("APP_VERSION_CODE") as String?)?.toIntOrNull() ?: 1
+        val ghRepo = (project.findProperty("GITHUB_REPO") as String?) ?: ""
         val url = (project.findProperty("DEFAULT_REMOTE_URL") as String?) ?: ""
+        versionCode = verCode
+        versionName = "1.$verCode"
         buildConfigField("String", "DEFAULT_REMOTE_URL", "\"$url\"")
+        buildConfigField("String", "GITHUB_REPO", "\"$ghRepo\"")
     }
     buildFeatures { buildConfig = true }
     compileOptions {
