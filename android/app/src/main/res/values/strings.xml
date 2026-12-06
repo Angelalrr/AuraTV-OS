@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">AuraTV OS</string>
+    <string name="guard_desc">Mantiene AuraTV OS como pantalla principal y personaliza botones del control remoto.</string>
+</resources>
